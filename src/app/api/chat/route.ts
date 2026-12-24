@@ -1,4 +1,5 @@
 import { getClaudeClient } from "@/lib/ai/claude";
+import { MODELS } from "@/lib/ai/models";
 import { buildProducerSystemPrompt } from "@/lib/ai/prompts/producer";
 import { PRODUCER_TOOLS } from "@/lib/ai/tools";
 import type { Section, Track } from "@/lib/music/types";
@@ -126,7 +127,7 @@ export async function POST(request: Request) {
         try {
           // Stream the first API call — tokens arrive in real time
           const stream = claude.messages.stream({
-            model: "claude-sonnet-5",
+            model: MODELS.producer,
             max_tokens: 4096,
             system: systemPrompt,
             messages,
@@ -206,7 +207,7 @@ export async function POST(request: Request) {
 
             try {
               const followUp = await claude.messages.create({
-                model: "claude-sonnet-5",
+                model: MODELS.producer,
                 max_tokens: 2048,
                 system: systemPrompt,
                 messages: [

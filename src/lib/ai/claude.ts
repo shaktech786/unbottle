@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { MODELS } from "@/lib/ai/models";
 
 // Cache clients by API key to avoid recreating on every request
 const clientCache = new Map<string, Anthropic>();
@@ -40,7 +41,7 @@ export async function streamChat({ systemPrompt, messages, maxTokens = 4096, api
   const claude = getClaudeClient(apiKey);
 
   return claude.messages.stream({
-    model: "claude-sonnet-5",
+    model: MODELS.producer,
     max_tokens: maxTokens,
     system: systemPrompt,
     messages,
@@ -66,7 +67,7 @@ export async function generateCompletionFull(
   const claude = getClaudeClient(apiKey);
 
   const response = await claude.messages.create({
-    model: "claude-sonnet-5",
+    model: MODELS.producer,
     max_tokens: maxTokens,
     system: systemPrompt,
     messages: [{ role: "user", content: userMessage }],

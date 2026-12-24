@@ -1,12 +1,13 @@
-import { getClaudeClient } from "@/lib/ai/claude";
+import { getClaudeClient, getUserApiKey } from "@/lib/ai/claude";
+import { MODELS } from "@/lib/ai/models";
 import { createClient } from "@/lib/supabase/server";
 import { requireAuth } from "@/lib/supabase/auth";
+import { checkRateLimit } from "@/lib/ratelimit";
+import { logUsage } from "@/lib/log-usage";
 
 export const dynamic = "force-dynamic";
 
 const supabaseConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL);
-
-const BYO_KEY_HEADER = "x-anthropic-key";
 
 interface SuggestionsRequestBody {
   idleMinutes: number;
@@ -15,15 +16,56 @@ interface SuggestionsRequestBody {
   trackCount?: number;
 }
 
+function parseSuggestions(text: string): string[] | null {
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return null;
+
+  let suggestions: unknown;
+  try {
+    ({ suggestions } = JSON.parse(jsonMatch[0]) as { suggestions?: unknown });
+  } catch {
+    return null;
+  }
+
+  const valid =
+    Array.isArray(suggestions) &&
+    suggestions.length > 0 &&
+    suggestions.every((s) => typeof s === "string" && s.trim().length > 0);
+
+  return valid ? (suggestions as string[]).slice(0, 3) : null;
+}
+
 export async function POST(request: Request) {
   try {
+    let authedUserId: string | null = null;
+
     if (supabaseConfigured) {
       const client = await createClient();
-      await requireAuth(client);
+      const user = await requireAuth(client);
+      authedUserId = user.id;
     }
 
-    const userApiKey = request.headers.get(BYO_KEY_HEADER) || undefined;
-    const body = (await request.json()) as SuggestionsRequestBody;
+    const userApiKey = getUserApiKey(request);
+
+    if (authedUserId && !userApiKey) {
+      const rateLimit = await checkRateLimit(authedUserId, "chat");
+      if (!rateLimit.allowed) {
+        return Response.json(
+          { error: "Rate limit exceeded" },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": String(rateLimit.retryAfter ?? 3600),
+            },
+          },
+        );
+      }
+    }
+
+    const body = (await request.json().catch(() => null)) as SuggestionsRequestBody | null;
+    if (!body || typeof body !== "object") {
+      return Response.json({ error: "Request body required" }, { status: 400 });
+    }
     const { idleMinutes, genre, bpm, trackCount } = body;
 
     const context = [
@@ -39,29 +81,37 @@ export async function POST(request: Request) {
     const claude = getClaudeClient(userApiKey);
 
     const response = await claude.messages.create({
-      model: "claude-haiku-4-20250514",
+      model: MODELS.quick,
       max_tokens: 512,
       messages: [{ role: "user", content: prompt }],
     });
+
+    if (authedUserId) {
+      void logUsage({
+        userId: authedUserId,
+        tokensInput: response.usage.input_tokens,
+        tokensOutput: response.usage.output_tokens,
+        model: response.model,
+        endpoint: "/api/unstuck/suggestions",
+      });
+    }
 
     const text = response.content
       .filter((b) => b.type === "text")
       .map((b) => (b as { type: "text"; text: string }).text)
       .join("");
 
-    // Parse JSON from the response
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      return Response.json({ error: "Failed to parse suggestions" }, { status: 500 });
+    const suggestions = parseSuggestions(text);
+    if (!suggestions) {
+      return Response.json({ error: "Failed to parse suggestions" }, { status: 502 });
     }
 
-    const parsed = JSON.parse(jsonMatch[0]) as { suggestions: string[] };
-    return Response.json({ suggestions: parsed.suggestions.slice(0, 3) });
+    return Response.json({ suggestions });
   } catch (err) {
     if (err instanceof Error && err.message === "Authentication required") {
       return Response.json({ error: "Authentication required" }, { status: 401 });
     }
-    const msg = err instanceof Error ? err.message : "Internal server error";
-    return Response.json({ error: msg }, { status: 500 });
+    console.error("Unstuck suggestions error:", err);
+    return Response.json({ error: "Failed to get suggestions" }, { status: 500 });
   }
 }
